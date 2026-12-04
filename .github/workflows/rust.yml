@@ -1,0 +1,63 @@
+name: Build CFnat (Windows 10)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Restore Rust source if missing on main
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "Cargo.toml")) {
+            git checkout 9e49a5b6 -- Cargo.toml .cargo src
+          }
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: windows-cargo-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: |
+            windows-cargo-
+
+      - name: Build CFnat.exe
+        shell: pwsh
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          if (Test-Path "web/index.html") {
+            Write-Host "检测到 web/index.html，启用 web feature 编译"
+            cargo build --release --target x86_64-pc-windows-msvc --features web
+          } else {
+            Write-Host "未检测到 web/index.html，按 CLI 版本编译"
+            cargo build --release --target x86_64-pc-windows-msvc
+          }
+
+      - name: Upload CFnat.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: CFnat-windows-x64
+          path: target/x86_64-pc-windows-msvc/release/CFnat.exe

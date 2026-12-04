@@ -1,0 +1,5 @@
+{
+  "name": "CFnat",
+  "description": "Cloudflare IP 延迟优选 + 负载均衡转发工具",
+  "requestFramePermissions": []
+}
