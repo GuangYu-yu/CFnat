@@ -1,0 +1,39 @@
+name: Build Rust Release
+
+on:
+  push:
+    branches: [ "main", "master" ] # 推送到主分支时自动编译
+  workflow_dispatch:               # 允许在 Actions 页面手动点击运行
+
+jobs:
+  build:
+    # 默认在 Ubuntu (Linux) 环境下编译；如需编译 Windows exe，请改为 windows-latest
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 配置 Cargo 编译缓存（加快后续编译速度）
+        uses: Swatinem/rust-cache@v2
+
+      - name: 编译 Release 版本
+        run: cargo build --release --verbose
+
+      - name: 上传编译产物 (Artifacts)
+        uses: actions/upload-artifact@v4
+        with:
+          name: cfnat-release-linux
+          # 仅上传 release 目录下的可执行文件，排除中间编译缓存文件夹
+          path: |
+            target/release/*
+            !target/release/*.d
+            !target/release/build/
+            !target/release/deps/
+            !target/release/examples/
+            !target/release/incremental/
+            !target/release/.fingerprint/
+          if-no-files-found: error
