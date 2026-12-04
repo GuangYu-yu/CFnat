@@ -1,9 +1,7 @@
-name: Rust Build
+name: Build CFnat (Windows 10)
 
 on:
   push:
-    branches: [ main, master ]
-  pull_request:
     branches: [ main, master ]
   workflow_dispatch:
 
@@ -11,30 +9,26 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-            bin_name: CFnat
-            artifact_name: CFnat-linux-amd64
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bin_name: CFnat.exe
-            artifact_name: CFnat-windows-amd64
-
-    runs-on: ${{ matrix.os }}
+  build-windows:
+    runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Restore Rust source if missing on main
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "Cargo.toml")) {
+            git checkout 9e49a5b6 -- Cargo.toml .cargo src
+          }
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: x86_64-pc-windows-msvc
 
       - name: Cache Cargo dependencies
         uses: actions/cache@v4
@@ -45,46 +39,25 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: ${{ runner.os }}-${{ matrix.target }}-cargo-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          key: windows-cargo-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
           restore-keys: |
-            ${{ runner.os }}-${{ matrix.target }}-cargo-
+            windows-cargo-
 
-      - name: Install musl tools (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
-
-      - name: Build (Linux musl static)
-        if: runner.os == 'Linux'
-        env:
-          CC_x86_64_unknown_linux_musl: musl-gcc
-        run: |
-          if [ -f "web/index.html" ]; then
-            echo "检测到 web/index.html，启用 web feature 编译"
-            cargo build --release --target ${{ matrix.target }} --features web
-          else
-            echo "未检测到 web/index.html，按纯 CLI 版本编译"
-            cargo build --release --target ${{ matrix.target }}
-          fi
-          strip target/${{ matrix.target }}/release/${{ matrix.bin_name }} || true
-
-      - name: Build (Windows)
-        if: runner.os == 'Windows'
+      - name: Build CFnat.exe
         shell: pwsh
         env:
           RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
           if (Test-Path "web/index.html") {
             Write-Host "检测到 web/index.html，启用 web feature 编译"
-            cargo build --release --target ${{ matrix.target }} --features web
+            cargo build --release --target x86_64-pc-windows-msvc --features web
           } else {
-            Write-Host "未检测到 web/index.html，按纯 CLI 版本编译"
-            cargo build --release --target ${{ matrix.target }}
+            Write-Host "未检测到 web/index.html，按 CLI 版本编译"
+            cargo build --release --target x86_64-pc-windows-msvc
           }
 
-      - name: Upload artifact
+      - name: Upload CFnat.exe
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact_name }}
-          path: target/${{ matrix.target }}/release/${{ matrix.bin_name }}
+          name: CFnat-windows-x64
+          path: target/x86_64-pc-windows-msvc/release/CFnat.exe
