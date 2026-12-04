@@ -1,155 +1,266 @@
 import React from 'react';
-import { CloudOff, PlayCircle, Zap } from 'lucide-react';
+import {
+  Activity,
+  AlertCircle,
+  CheckCircle2,
+  Download,
+  Layers,
+  PauseCircle,
+  Pin,
+  PlayCircle,
+  Scale,
+  XCircle,
+} from 'lucide-react';
 import type { IpInfo, StatusData } from '../types';
 
 interface InfoPanelProps {
   status: StatusData | null;
-  connected: boolean;
-  forceVertical?: boolean;
-  panelWidth: number;
-  panelHeight: number;
+  tlsPort: number;
+  greenThreshold: number;
+  redThreshold: number;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+  onNotify: (message: string) => void;
 }
 
-function getDelayColor(delay: number): string {
-  if (delay <= 0) return 'var(--text-muted)';
-  if (delay < 100) return 'var(--color-ok)';
-  if (delay < 300) return 'var(--color-warn)';
-  return 'var(--color-danger)';
+function formatUptime(seconds: number): string {
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = seconds % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function getLossColor(loss: number): string {
-  if (loss < 0.01) return 'var(--color-ok)';
-  if (loss < 0.05) return 'var(--color-warn)';
-  return 'var(--color-danger)';
+function getDelayClass(delay: number, green: number, red: number): string {
+  if (delay <= 0) return '';
+  if (delay <= green) return 'dg';
+  if (delay <= red) return 'dw';
+  return 'dd';
 }
 
-interface IpListCardProps {
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+interface IpTableProps {
   title: string;
-  variant: 'primary' | 'backup';
+  icon: React.ReactNode;
+  target: number;
   ips: IpInfo[];
   stickySet: Set<string>;
+  greenThreshold: number;
+  redThreshold: number;
+  onExport: () => void;
 }
 
-const IpListCard: React.FC<IpListCardProps> = ({ title, variant, ips, stickySet }) => {
-  return (
-    <div className="ip-list-card">
-      <div className={`ip-list-header ${variant}`}>{title}</div>
-      <div className="ip-table-header">
-        <span>IP</span>
-        <span className="right">延迟</span>
-        <span className="right">丢包</span>
-        <span className="right">采样</span>
+const IpTableCard: React.FC<IpTableProps> = ({
+  title,
+  icon,
+  target,
+  ips,
+  stickySet,
+  greenThreshold,
+  redThreshold,
+  onExport,
+}) => (
+  <div className="ipl">
+    <div className="iplh">
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          {icon}
+          <span>{title}</span>
+        </span>
+        <button
+          type="button"
+          className="bic"
+          style={{ padding: '3px 10px', fontSize: 12 }}
+          onClick={onExport}
+        >
+          <Download size={12} />
+          <span>导出</span>
+        </button>
       </div>
-      <div className="ip-table-body">
-        {ips.length === 0 ? (
-          <div className="ip-empty">暂无数据</div>
-        ) : (
-          ips.map((item) => {
-            const isSticky = stickySet.has(item.ip);
-            return (
-              <div className={`ip-row${isSticky ? ' sticky' : ''}`} key={item.ip}>
-                <div className="ip-cell-main">
-                  <div className="ip-addr-line">
-                    {isSticky && (
-                      <Zap
-                        size={13}
-                        color="var(--color-accent-light)"
-                        fill="var(--color-accent-light)"
-                      />
-                    )}
-                    <span>{item.ip}</span>
-                  </div>
-                  {item.colo && (
-                    <div className={`ip-colo${isSticky ? ' indented' : ''}`}>{item.colo}</div>
-                  )}
-                </div>
-                <span
-                  className="ip-metric tabular-nums"
-                  style={{ color: getDelayColor(item.delay) }}
-                >
-                  {item.delay > 0 ? `${Math.round(item.delay)}ms` : '-'}
-                </span>
-                <span
-                  className="ip-metric tabular-nums"
-                  style={{ color: getLossColor(item.loss) }}
-                >
-                  {(item.loss * 100).toFixed(1)}%
-                </span>
-                <span className="ip-samples tabular-nums">{item.samples}</span>
-              </div>
-            );
-          })
-        )}
-      </div>
+      <span className="tabular-nums" style={{ color: 'var(--t2)', fontSize: 13 }}>
+        目标 {target}
+      </span>
     </div>
-  );
-};
+    <div className="ipt-scroll">
+      <table className="ipt">
+        <thead>
+          <tr>
+            <th>IP/数据中心</th>
+            <th>延迟</th>
+            <th>丢包</th>
+            <th>采样</th>
+          </tr>
+        </thead>
+        <tbody>
+          {ips.length === 0 ? (
+            <tr>
+              <td colSpan={4} style={{ textAlign: 'center', padding: 16, color: 'var(--t2)' }}>
+                暂无数据
+              </td>
+            </tr>
+          ) : (
+            ips.map((item) => {
+              const isSticky = stickySet.has(item.ip);
+              const delayCls = getDelayClass(item.delay, greenThreshold, redThreshold);
+              return (
+                <tr className={isSticky ? 'sticky' : undefined} key={item.ip}>
+                  <td>
+                    {item.ip}
+                    {item.colo ? ` [${item.colo}]` : ''}
+                  </td>
+                  <td className={`${delayCls} tabular-nums`}>
+                    {item.delay > 0 ? `${Math.round(item.delay)}ms` : '-'}
+                  </td>
+                  <td className="tabular-nums">{((item.loss || 0) * 100).toFixed(1)}%</td>
+                  <td className="tabular-nums">{item.samples}</td>
+                </tr>
+              );
+            })
+          )}
+        </tbody>
+      </table>
+    </div>
+  </div>
+);
 
 export const InfoPanel: React.FC<InfoPanelProps> = ({
   status,
-  connected,
-  forceVertical = false,
-  panelWidth,
-  panelHeight,
+  tlsPort,
+  greenThreshold,
+  redThreshold,
+  collapsed,
+  onToggleCollapse,
+  onNotify,
 }) => {
-  if (!connected) {
-    return (
-      <div className="info-panel">
-        <div className="info-empty-state">
-          <CloudOff size={64} color="var(--text-muted)" strokeWidth={1.5} />
-          <div className="info-empty-title">后端已断开</div>
-          <div className="info-empty-sub">正在自动重连...</div>
-        </div>
-      </div>
-    );
-  }
+  const running = status?.running ?? false;
+  const stickyIps = status?.sticky_ips ?? [];
+  const stickySet = new Set(stickyIps);
+  const primaryIps = status?.primary_ips ?? [];
+  const backupIps = status?.backup_ips ?? [];
 
-  if (!status) {
-    return (
-      <div className="info-panel">
-        <div className="info-empty-state">
-          <div className="spinner-lg" />
-        </div>
-      </div>
-    );
-  }
-
-  if (!status.running) {
-    return (
-      <div className="info-panel">
-        <div className="info-empty-state">
-          <PlayCircle size={64} color="var(--text-muted)" strokeWidth={1.5} />
-          <div className="info-empty-title">等待启动</div>
-          <div className="info-empty-sub">点击&quot;启动&quot;来运行</div>
-        </div>
-      </div>
-    );
-  }
-
-  const stickySet = new Set(status.sticky_ips);
-  const canFitTwo = panelWidth >= 640 && !forceVertical;
-  const layoutClass = canFitTwo
-    ? 'side-by-side'
-    : panelHeight >= 400
-      ? 'vertical-split'
-      : 'scrollable';
+  const handleExport = async (ips: IpInfo[], label: string) => {
+    if (ips.length === 0) {
+      onNotify(`${label}列表为空`);
+      return;
+    }
+    const content = ips
+      .map((i) => `${i.ip}:${tlsPort}${i.colo ? `#${i.colo}` : ''}`)
+      .join('\n');
+    const ok = await copyText(content);
+    onNotify(ok ? `${ips.length}个IP已复制` : '复制失败');
+  };
 
   return (
-    <div className="info-panel">
-      <div className={`info-lists-container ${layoutClass}`}>
-        <IpListCard
-          title="负载均衡"
-          variant="primary"
-          ips={status.primary_ips}
-          stickySet={stickySet}
-        />
-        <IpListCard
-          title="备选列表"
-          variant="backup"
-          ips={status.backup_ips}
-          stickySet={stickySet}
-        />
+    <div className={`card${collapsed ? ' collapsed' : ''}`}>
+      <div className="chd" onClick={onToggleCollapse}>
+        <span className="chd-title">
+          <Activity size={16} className="chd-icon" />
+          <span>实时状态</span>
+        </span>
+        <span className={`stb ${running ? 'st-run' : 'st-stop'}`}>
+          {running ? <PlayCircle size={14} /> : <PauseCircle size={14} />}
+          <span>{running ? '运行中' : '已停止'}</span>
+        </span>
       </div>
+
+      {!collapsed && (
+        <>
+          <div className="sg">
+            <div className="si">
+              <div className="sil">运行时间</div>
+              <div className="siv tabular-nums">{formatUptime(status?.uptime_secs ?? 0)}</div>
+            </div>
+            <div className="si">
+              <div className="sil">下次检查</div>
+              <div className="siv tabular-nums">{status?.next_health_check ?? 0}s</div>
+            </div>
+            <div className="si">
+              <div className="sil">主队列</div>
+              <div className="siv tabular-nums">
+                {status?.primary_count ?? 0}/{status?.primary_target ?? 0}
+              </div>
+            </div>
+            <div className="si">
+              <div className="sil">备选队列</div>
+              <div className="siv tabular-nums">
+                {status?.backup_count ?? 0}/{status?.backup_target ?? 0}
+              </div>
+            </div>
+            <div className="si">
+              <div className="sil">Sticky</div>
+              <div className="siv tabular-nums">{stickyIps.length}</div>
+            </div>
+            <div className="si">
+              <div className="sil">检查间隔</div>
+              <div className="siv tabular-nums">{status?.health_check_interval ?? 25}s</div>
+            </div>
+          </div>
+
+          <div className="ipp">
+            <IpTableCard
+              title="负载均衡"
+              icon={<Scale size={14} color="var(--sc)" />}
+              target={status?.primary_target ?? 0}
+              ips={primaryIps}
+              stickySet={stickySet}
+              greenThreshold={greenThreshold}
+              redThreshold={redThreshold}
+              onExport={() => void handleExport(primaryIps, '主')}
+            />
+            <IpTableCard
+              title="备选列表"
+              icon={<Layers size={14} color="var(--ac)" />}
+              target={status?.backup_target ?? 0}
+              ips={backupIps}
+              stickySet={stickySet}
+              greenThreshold={greenThreshold}
+              redThreshold={redThreshold}
+              onExport={() => void handleExport(backupIps, '备选')}
+            />
+          </div>
+
+          <div className="legend-bar">
+            <span className="legend-item">
+              <Pin size={13} color="var(--pp)" />
+              <span>Sticky</span>
+            </span>
+            <span className="legend-item">
+              <CheckCircle2 size={13} color="var(--gn)" />
+              <span>≤{greenThreshold}ms</span>
+            </span>
+            <span className="legend-item">
+              <AlertCircle size={13} color="var(--wn)" />
+              <span>≤{redThreshold}ms</span>
+            </span>
+            <span className="legend-item">
+              <XCircle size={13} color="var(--dg)" />
+              <span>&gt;{redThreshold}ms</span>
+            </span>
+          </div>
+        </>
+      )}
     </div>
   );
 };

@@ -154,15 +154,19 @@ export class ServiceState {
       this.validateConfig(config);
 
       const allIps: string[] = [];
+      const hasInlineContent = Boolean(ipContent && ipContent.length > 0);
       if (ipFile && ipFile.trim().length > 0) {
-        try {
-          const raw = fs.readFileSync(ipFile.trim(), 'utf-8');
-          for (const line of raw.split(/\r?\n/)) {
-            const trimmed = line.trim();
-            if (trimmed) allIps.push(trimmed);
+        const trimmedPath = ipFile.trim();
+        if (fs.existsSync(trimmedPath) || !hasInlineContent) {
+          try {
+            const raw = fs.readFileSync(trimmedPath, 'utf-8');
+            for (const line of raw.split(/\r?\n/)) {
+              const trimmed = line.trim();
+              if (trimmed) allIps.push(trimmed);
+            }
+          } catch (err) {
+            pushLog('WARN', `IP 文件打开失败: ${ipFile} (${(err as Error).message})`);
           }
-        } catch (err) {
-          pushLog('WARN', `IP 文件打开失败: ${ipFile} (${(err as Error).message})`);
         }
       }
 

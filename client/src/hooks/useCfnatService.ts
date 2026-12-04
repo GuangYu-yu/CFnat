@@ -1,8 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ConfigData, LogEntry, StartParams, StatusData } from '../types';
 
+const LAST_STATUS_KEY = 'cfnat-last';
+
+function readCachedStatus(): StatusData | null {
+  try {
+    const raw = localStorage.getItem(LAST_STATUS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StatusData;
+    return { ...parsed, running: false };
+  } catch {
+    return null;
+  }
+}
+
 export function useCfnatService() {
-  const [status, setStatus] = useState<StatusData | null>(null);
+  const [status, setStatus] = useState<StatusData | null>(() => readCachedStatus());
   const [config, setConfig] = useState<ConfigData | null>(null);
   const [connected, setConnected] = useState(false);
   const [logs, setLogs] = useState<LogEntry[]>([]);
@@ -12,6 +25,31 @@ export function useCfnatService() {
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectAttemptsRef = useRef(0);
   const disposedRef = useRef(false);
+  const isRunningRef = useRef(false);
+
+  const applyStatusUpdate = useCallback((incoming: StatusData) => {
+    if (incoming.running) {
+      isRunningRef.current = true;
+      try {
+        localStorage.setItem(LAST_STATUS_KEY, JSON.stringify(incoming));
+      } catch {
+        // ignore storage quota errors
+      }
+      setStatus(incoming);
+    } else {
+      isRunningRef.current = false;
+      const cached = readCachedStatus();
+      if (cached) {
+        setStatus({
+          ...cached,
+          running: false,
+          health_check_interval: incoming.health_check_interval,
+        });
+      } else {
+        setStatus(incoming);
+      }
+    }
+  }, []);
 
   const connectStream = useCallback(() => {
     if (disposedRef.current) return;
@@ -23,12 +61,20 @@ export function useCfnatService() {
     const es = new EventSource('/api/stream');
     eventSourceRef.current = es;
 
+    es.onopen = () => {
+      if (disposedRef.current) return;
+      setConnected(true);
+      reconnectAttemptsRef.current = 0;
+    };
+
     es.onmessage = (event) => {
       if (disposedRef.current) return;
       try {
         const data = JSON.parse(event.data);
-        if (data.status) setStatus(data.status as StatusData);
-        if (data.config) setConfig(data.config as ConfigData);
+        if (data.status) applyStatusUpdate(data.status as StatusData);
+        if (data.config && !isRunningRef.current) {
+          setConfig(data.config as ConfigData);
+        }
         setConnected(true);
         reconnectAttemptsRef.current = 0;
       } catch {
@@ -41,7 +87,6 @@ export function useCfnatService() {
       es.close();
       eventSourceRef.current = null;
       setConnected(false);
-      setStatus(null);
 
       if (reconnectTimerRef.current !== null) {
         window.clearTimeout(reconnectTimerRef.current);
@@ -51,7 +96,7 @@ export function useCfnatService() {
       reconnectAttemptsRef.current = attempts + 1;
       reconnectTimerRef.current = window.setTimeout(connectStream, delayMs);
     };
-  }, []);
+  }, [applyStatusUpdate]);
 
   const fetchConfig = useCallback(async () => {
     try {
@@ -93,7 +138,7 @@ export function useCfnatService() {
   }, [fetchLogs]);
 
   const startService = useCallback(
-    async (params: StartParams): Promise<{ success: boolean; error: string | null }> => {
+    async (params: StartParams): Promise<{ success: boolean; message: string }> => {
       setLastError(null);
       try {
         const cleanedBody: Record<string, unknown> = {};
@@ -109,76 +154,85 @@ export function useCfnatService() {
         });
         if (res.ok) {
           const data = await res.json();
+          const message =
+            typeof data.message === 'string' && data.message ? data.message : '请求完毕';
           if (data.success === true) {
+            isRunningRef.current = true;
+            setStatus((prev) =>
+              prev
+                ? { ...prev, running: true }
+                : {
+                    running: true,
+                    uptime_secs: 0,
+                    health_check_interval: 25,
+                    next_health_check: 0,
+                    primary_count: 0,
+                    primary_target: params.ips ?? 10,
+                    backup_count: 0,
+                    backup_target: 0,
+                    primary_ips: [],
+                    backup_ips: [],
+                    sticky_ips: [],
+                  },
+            );
             connectStream();
-            await fetchConfig();
+            window.setTimeout(() => {
+              void fetchConfig();
+            }, 500);
             await fetchLogs();
-            return { success: true, error: null };
+            return { success: true, message };
           }
-          const msg = typeof data.message === 'string' && data.message ? data.message : null;
-          setLastError(msg);
+          setLastError(message);
           await fetchLogs();
-          return { success: false, error: msg };
+          return { success: false, message };
         }
         const msg = `HTTP ${res.status}`;
         setLastError(msg);
-        return { success: false, error: msg };
+        return { success: false, message: msg };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = err instanceof Error ? err.message : '网络异常';
         setLastError(msg);
-        return { success: false, error: msg };
+        return { success: false, message: msg };
       }
     },
     [connectStream, fetchConfig, fetchLogs],
   );
 
-  const stopService = useCallback(async (): Promise<{ success: boolean; error: string | null }> => {
+  const stopService = useCallback(async (): Promise<{ success: boolean; message: string }> => {
     setLastError(null);
     try {
       const res = await fetch('/api/stop', { method: 'POST' });
       if (res.ok) {
         const data = await res.json();
+        const message =
+          typeof data.message === 'string' && data.message ? data.message : '请求完毕';
         if (data.success === true) {
-          setStatus((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  running: false,
-                  uptime_secs: 0,
-                  primary_count: 0,
-                  primary_target: 0,
-                  backup_count: 0,
-                  backup_target: 0,
-                  primary_ips: [],
-                  backup_ips: [],
-                  sticky_ips: [],
-                }
-              : null,
-          );
+          isRunningRef.current = false;
+          setStatus((prev) => (prev ? { ...prev, running: false } : null));
           connectStream();
           await fetchLogs();
-          return { success: true, error: null };
+          return { success: true, message };
         }
-        const msg = typeof data.message === 'string' && data.message ? data.message : null;
-        setLastError(msg);
-        return { success: false, error: msg };
+        setLastError(message);
+        return { success: false, message };
       }
       const msg = `HTTP ${res.status}`;
       setLastError(msg);
-      return { success: false, error: msg };
+      return { success: false, message: msg };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = err instanceof Error ? err.message : '网络异常';
       setLastError(msg);
-      return { success: false, error: msg };
+      return { success: false, message: msg };
     }
   }, [connectStream, fetchLogs]);
 
   useEffect(() => {
     disposedRef.current = false;
+    void fetchConfig();
     connectStream();
-    fetchLogs();
+    void fetchLogs();
 
-    const logInterval = window.setInterval(fetchLogs, 2000);
+    const logInterval = window.setInterval(fetchLogs, 3000);
 
     return () => {
       disposedRef.current = true;
@@ -190,7 +244,7 @@ export function useCfnatService() {
         eventSourceRef.current.close();
       }
     };
-  }, [connectStream, fetchLogs]);
+  }, [connectStream, fetchConfig, fetchLogs]);
 
   return {
     status,
