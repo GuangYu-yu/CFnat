@@ -1,32 +1,90 @@
-name: Build Rust Release (Windows)
+name: Rust Build
 
 on:
   push:
-    branches: [ "main", "master" ] # 推送到主分支时自动编译
-  workflow_dispatch:               # 允许在 Actions 页面手动点击运行
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   build:
-    # 使用 Windows 最新环境编译，自动生成 .exe 文件
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            bin_name: CFnat
+            artifact_name: CFnat-linux-amd64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin_name: CFnat.exe
+            artifact_name: CFnat-windows-amd64
+
+    runs-on: ${{ matrix.os }}
 
     steps:
-      - name: 检出仓库代码
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: 安装 Rust 工具链
+      - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
 
-      - name: 配置 Cargo 编译缓存（加快后续编译速度）
-        uses: Swatinem/rust-cache@v2
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-${{ matrix.target }}-cargo-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.target }}-cargo-
 
-      - name: 编译 Windows Release 版本
-        run: cargo build --release --verbose
+      - name: Install musl tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
 
-      - name: 上传 Windows 可执行文件 (Artifacts)
+      - name: Build (Linux musl static)
+        if: runner.os == 'Linux'
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: |
+          if [ -f "web/index.html" ]; then
+            echo "检测到 web/index.html，启用 web feature 编译"
+            cargo build --release --target ${{ matrix.target }} --features web
+          else
+            echo "未检测到 web/index.html，按纯 CLI 版本编译"
+            cargo build --release --target ${{ matrix.target }}
+          fi
+          strip target/${{ matrix.target }}/release/${{ matrix.bin_name }} || true
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          if (Test-Path "web/index.html") {
+            Write-Host "检测到 web/index.html，启用 web feature 编译"
+            cargo build --release --target ${{ matrix.target }} --features web
+          } else {
+            Write-Host "未检测到 web/index.html，按纯 CLI 版本编译"
+            cargo build --release --target ${{ matrix.target }}
+          }
+
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: cfnat-release-windows
-          # 直接筛选 release 目录下的所有 .exe 程序
-          path: target/release/*.exe
-          if-no-files-found: error
+          name: ${{ matrix.artifact_name }}
+          path: target/${{ matrix.target }}/release/${{ matrix.bin_name }}
